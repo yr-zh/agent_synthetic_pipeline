@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
 """
-Agent 工具调用数据合成 Pipeline - 入口脚本
+Agent 工具调用数据合成 Pipeline - 真实 MCP 执行版
 Usage:
-    python run.py --samples 50 --output output/synthetic_data.jsonl
+    # 方式1：环境变量
+    export MCP_SSE_URL="http://localhost:3000/sse"
+    export OPENAI_API_KEY="sk-xxx"
+    export OPENAI_BASE_URL="https://api.openai.com/v1"
+    export MODEL_NAME="gpt-4o-mini"
+    python run.py --samples 10
+
+    # 方式2：命令行参数
+    python run.py --samples 10 --mcp-url http://localhost:3000/sse --api-key sk-xxx
 """
 
 import argparse
+import asyncio
 import json
+import os
 import random
 import sys
-import uuid
 from pathlib import Path
 
 import yaml
 from jinja2 import Template
 
-from config import SCHEMAS_DIR, TEMPLATES_DIR, DEFAULT_OUTPUT_FILE
-from pipeline.mock import mock_tool_result
-from pipeline.validator import DataValidator
-
-
-def load_tools() -> dict:
-    """加载工具定义，返回 {tool_name: tool_schema} 字典"""
-    tools_file = Path(SCHEMAS_DIR) / "tools.json"
-    with open(tools_file, "r", encoding="utf-8") as f:
-        tools_list = json.load(f)
-    return {tool["name"]: tool for tool in tools_list}
+from config import TEMPLATES_DIR, DEFAULT_OUTPUT_FILE
+from pipeline.mcp_client import MCPClient
+from pipeline.llm_client import LLMClient
+from pipeline.agent_runner import AgentRunner
+from pipeline.trajectory_recorder import TrajectoryRecorder
 
 
 def load_scenarios() -> list:
@@ -37,232 +40,169 @@ def load_scenarios() -> list:
 
 
 def sample_variables(sampler_config: dict) -> dict:
-    """
-    根据 sampler 配置采样变量值
-    支持列表直接采样，或 lambda（这里简化为列表）
-    """
+    """采样变量值"""
     variables = {}
     for key, value in sampler_config.items():
         if isinstance(value, list):
             variables[key] = random.choice(value)
-        elif isinstance(value, str):
-            # 尝试作为 jinja2 模板渲染（用于变量间的依赖）
-            variables[key] = value
         else:
             variables[key] = value
     return variables
 
 
 def render_template(template_str: str, variables: dict) -> str:
-    """使用 Jinja2 渲染模板，并清理空值相关的 artifacts"""
+    """渲染模板"""
     t = Template(template_str, trim_blocks=True, lstrip_blocks=True)
     result = t.render(**variables)
-    # 清理多余的空格
     result = " ".join(result.split())
     return result.strip()
 
 
-def build_conversation(scenario: dict, variables: dict) -> list:
-    """
-    根据场景和变量构建完整对话
-    返回 OpenAI 格式的消息列表
-    """
-    conversation = []
-    
-    # 1. 生成用户 query（从多个模板中随机选一个）
+def generate_user_query(scenario: dict) -> tuple[str, dict]:
+    """根据场景生成用户 query 和变量"""
+    variables = sample_variables(scenario.get("variable_sampler", {}))
     user_templates = scenario.get("user_templates", [""])
     user_template = random.choice(user_templates)
     user_query = render_template(user_template, variables)
-    
-    conversation.append({
-        "role": "user",
-        "content": user_query
-    })
-    
-    # 2. 获取调用链
-    call_graph = scenario.get("call_graph", [])
-    
-    if not call_graph:
-        # 拒答场景：没有工具调用，直接 assistant 回复
-        summary = render_template(scenario.get("assistant_summary", ""), variables)
-        conversation.append({
-            "role": "assistant",
-            "content": summary
-        })
-        return conversation
-    
-    # 3. 逐轮执行工具调用
-    for step in call_graph:
-        tool_name = step["tool"]
-        
-        # 渲染参数（跳过空值）
-        raw_params = step.get("params", {})
-        params = {}
-        for k, v in raw_params.items():
-            rendered = render_template(v, variables)
-            if rendered.strip():  # 只保留非空参数
-                params[k] = rendered
-        
-        # 生成 call_id
-        call_id = f"call_{uuid.uuid4().hex[:8]}"
-        
-        # Assistant 发起工具调用
-        conversation.append({
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [{
-                "id": call_id,
-                "type": "function",
-                "function": {
-                    "name": tool_name,
-                    "arguments": json.dumps(params, ensure_ascii=False)
-                }
-            }]
-        })
-        
-        # Mock 工具返回
-        mock_result = mock_tool_result(tool_name, params)
-        conversation.append({
-            "role": "tool",
-            "tool_call_id": call_id,
-            "content": json.dumps(mock_result, ensure_ascii=False)
-        })
-    
-    # 4. Assistant 最终总结
-    summary = render_template(scenario.get("assistant_summary", "已完成操作。"), variables)
-    conversation.append({
-        "role": "assistant",
-        "content": summary
-    })
-    
-    return conversation
+    return user_query, variables
 
 
-def generate_sample(scenario: dict) -> dict:
-    """根据单个场景模板生成一条数据"""
-    # 采样变量
-    variables = sample_variables(scenario.get("variable_sampler", {}))
-    
-    # 构建对话
-    conversation = build_conversation(scenario, variables)
-    
-    return {
-        "id": f"syn_{uuid.uuid4().hex[:12]}",
-        "scenario_id": scenario["id"],
-        "category": scenario.get("category", "unknown"),
-        "description": scenario.get("description", ""),
-        "tools": scenario.get("tools", []),
-        "variables": variables,
-        "conversation": conversation
-    }
-
-
-def generate_dataset(scenarios: list, samples_per_template: int) -> list:
-    """批量生成数据集"""
-    dataset = []
-    
-    for scenario in scenarios:
-        scenario_id = scenario.get("id", "unknown")
-        print(f"  生成场景 [{scenario_id}] x {samples_per_template} 条...")
-        
-        for i in range(samples_per_template):
-            try:
-                sample = generate_sample(scenario)
-                dataset.append(sample)
-            except Exception as e:
-                print(f"    ⚠️  第 {i+1} 条生成失败: {e}")
-                continue
-    
-    return dataset
-
-
-def save_dataset(dataset: list, output_path: str):
-    """保存为 JSONL 格式"""
-    output_file = Path(output_path)
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    
-    with open(output_file, "w", encoding="utf-8") as f:
-        for item in dataset:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
-    
-    print(f"\n✅ 数据集已保存: {output_file}")
-    print(f"   共 {len(dataset)} 条样本")
-
-
-def print_statistics(dataset: list):
-    """打印数据集统计信息"""
-    from collections import Counter
-    
-    categories = Counter([d["category"] for d in dataset])
-    tools_usage = Counter()
-    for d in dataset:
-        for t in d.get("tools", []):
-            tools_usage[t] += 1
-    
-    print("\n📊 数据统计:")
-    print(f"   总样本数: {len(dataset)}")
-    print(f"   场景分类:")
-    for cat, count in categories.most_common():
-        print(f"     - {cat}: {count}")
-    print(f"   工具使用:")
-    for tool, count in tools_usage.most_common():
-        print(f"     - {tool}: {count}")
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Agent 工具调用数据合成 Pipeline")
-    parser.add_argument("--samples", type=int, default=50, help="每个模板生成的样本数")
-    parser.add_argument("--output", type=str, default=DEFAULT_OUTPUT_FILE, help="输出文件路径")
-    parser.add_argument("--validate", action="store_true", default=True, help="是否进行数据校验")
+async def main():
+    parser = argparse.ArgumentParser(description="Agent 真实轨迹合成 Pipeline")
+    parser.add_argument("--samples", type=int, default=10, help="每个模板生成的样本数")
+    parser.add_argument("--output-dir", type=str, default="output", help="输出目录")
+    parser.add_argument("--mcp-url", type=str, default=os.getenv("MCP_SSE_URL", ""), help="MCP SSE URL")
+    parser.add_argument("--api-key", type=str, default=os.getenv("OPENAI_API_KEY", ""), help="LLM API Key")
+    parser.add_argument("--base-url", type=str, default=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"), help="LLM Base URL")
+    parser.add_argument("--model", type=str, default=os.getenv("MODEL_NAME", "gpt-4o-mini"), help="模型名称")
+    parser.add_argument("--max-turns", type=int, default=10, help="Agent 最大交互轮次")
+    parser.add_argument("--dry-run", action="store_true", help="仅生成 query，不连接 MCP")
     args = parser.parse_args()
     
-    print("=" * 50)
-    print("🚀 Agent 工具调用数据合成 Pipeline (MVP)")
-    print("=" * 50)
+    print("=" * 60)
+    print("🚀 Agent 真实轨迹合成 Pipeline (MCP 版)")
+    print("=" * 60)
     
-    # 1. 加载配置
-    print("\n📦 加载工具定义和场景模板...")
-    tools = load_tools()
+    # 参数检查
+    if not args.dry_run:
+        if not args.mcp_url:
+            print("❌ 错误: 请设置 --mcp-url 或环境变量 MCP_SSE_URL")
+            sys.exit(1)
+        if not args.api_key:
+            print("❌ 错误: 请设置 --api-key 或环境变量 OPENAI_API_KEY")
+            sys.exit(1)
+    
+    # 加载场景
+    print("\n📦 加载场景模板...")
     scenarios = load_scenarios()
-    print(f"   工具数: {len(tools)}")
     print(f"   场景模板数: {len(scenarios)}")
     
-    # 2. 生成数据
-    print(f"\n🔨 开始生成数据 (每个模板 {args.samples} 条)...")
-    dataset = generate_dataset(scenarios, args.samples)
+    # Dry Run 模式：只生成 query，不执行
+    if args.dry_run:
+        print("\n🔍 Dry Run 模式（仅生成 query，不连接 MCP）:\n")
+        for scenario in scenarios[:3]:
+            for i in range(min(2, args.samples)):
+                query, vars = generate_user_query(scenario)
+                print(f"  [{scenario['id']}] {query}")
+        print(f"\n... 共 {len(scenarios)} 个场景，每个 {args.samples} 条")
+        return
     
-    # 3. 数据校验
-    if args.validate:
-        print("\n🔍 进行数据校验...")
-        validator = DataValidator(set(tools.keys()))
-        stats = validator.batch_validate(dataset)
+    # 初始化组件
+    print(f"\n🔌 连接 MCP Server: {args.mcp_url}")
+    print(f"🧠 LLM 模型: {args.model}")
+    
+    mcp_client = MCPClient(args.mcp_url)
+    llm_client = LLMClient(
+        api_key=args.api_key,
+        base_url=args.base_url,
+        model=args.model,
+    )
+    recorder = TrajectoryRecorder()
+    runner = AgentRunner(
+        llm_client=llm_client,
+        mcp_client=mcp_client,
+        recorder=recorder,
+    )
+    
+    try:
+        # 连接 MCP
+        await mcp_client.connect()
+        tools = await mcp_client.list_tools()
+        print(f"   发现 {len(tools)} 个工具: {[t.name for t in tools]}")
         
-        print(f"   校验通过: {stats['passed']} / {stats['total']}")
-        if stats['failed'] > 0:
-            print(f"   校验失败: {stats['failed']}")
-            print(f"   错误分布:")
-            for err, count in stats['errors'].items():
-                print(f"     - {err}: {count}")
+        # 执行每个场景
+        print(f"\n🔨 开始执行（每个场景 {args.samples} 条，最大 {args.max_turns} 轮）...\n")
         
-        # 过滤掉失败样本
-        dataset = [d for d in dataset if validator.validate(d)[0]]
-    
-    # 4. 保存和统计
-    save_dataset(dataset, args.output)
-    print_statistics(dataset)
-    
-    # 5. 打印示例
-    if dataset:
-        print("\n📝 样本示例:")
-        sample = dataset[0]
-        print(f"   ID: {sample['id']}")
-        print(f"   场景: {sample['scenario_id']}")
-        print(f"   分类: {sample['category']}")
-        print(f"   对话轮数: {len(sample['conversation'])}")
-        print(f"   用户首句: {sample['conversation'][0]['content'][:60]}...")
+        total = len(scenarios) * args.samples
+        completed = 0
+        
+        for scenario in scenarios:
+            sid = scenario["id"]
+            print(f"  📋 场景 [{sid}] ({scenario.get('description', '')})")
+            
+            for i in range(args.samples):
+                completed += 1
+                query, variables = generate_user_query(scenario)
+                
+                try:
+                    trajectory = await runner.run(
+                        user_query=query,
+                        scenario_id=sid,
+                        category=scenario.get("category", "unknown"),
+                        max_turns=args.max_turns,
+                    )
+                    
+                    status = "✅" if trajectory.success else "⚠️"
+                    turns = trajectory.total_turns
+                    print(f"    {status} [{completed}/{total}] {query[:40]}... ({turns} 轮)")
+                    
+                except Exception as e:
+                    print(f"    ❌ [{completed}/{total}] {query[:40]}... 错误: {e}")
+                    continue
+        
+        # 保存结果
+        output_dir = Path(args.output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        # 保存原始轨迹
+        traj_path = output_dir / "trajectories.jsonl"
+        recorder.save_all(str(traj_path))
+        
+        # 保存训练格式
+        train_path = output_dir / "training_data.jsonl"
+        recorder.save_training_data(str(train_path))
+        
+        # 打印统计
+        stats = recorder.get_statistics()
+        print(f"\n{'=' * 60}")
+        print("📊 执行完成:")
+        print(f"   总轨迹数: {stats['total_trajectories']}")
+        print(f"   成功: {stats['success']} | 失败: {stats['failed']}")
+        print(f"   平均轮次: {stats['avg_turns']}")
+        print(f"   场景分布:")
+        for cat, count in stats['categories'].items():
+            print(f"     - {cat}: {count}")
+        print(f"\n💾 输出文件:")
+        print(f"   原始轨迹: {traj_path}")
+        print(f"   训练数据: {train_path}")
+        
+        # 打印示例
+        if recorder.trajectories:
+            sample = recorder.trajectories[0]
+            print(f"\n📝 示例轨迹:")
+            print(f"   ID: {sample.trajectory_id}")
+            print(f"   Query: {sample.user_query}")
+            print(f"   轮次: {sample.total_turns}")
+            for turn in sample.turns[:4]:
+                role_icon = "🤖" if turn.role == "assistant" else "🔧"
+                detail = turn.tool_calls[0]['function']['name'] if turn.tool_calls else (turn.observation and str(turn.observation)[:50])
+                print(f"   {role_icon} {turn.role}: {detail}")
+        
+    finally:
+        await mcp_client.close()
     
     print("\n✨ 完成!")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
