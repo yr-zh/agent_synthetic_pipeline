@@ -1,0 +1,206 @@
+# ============================================
+# 单工具调用场景 (Single Tool)
+# ============================================
+
+- id: search_email_simple
+  category: single_tool
+  description: 简单搜索邮件
+  tools: [search_email]
+  user_templates:
+    - "帮我搜一下关于{{ keyword }}的邮件"
+    - "找找{{ keyword }}相关的邮件"
+    - "最近有收到关于{{ keyword }}的邮件吗"
+    - "帮我查一下{{ keyword }}的邮件"
+  variable_sampler:
+    keyword: [Q3预算, 合同审批, 请假流程, 团建通知, 年会安排]
+  call_graph:
+    - tool: search_email
+      params:
+        keyword: "{{ keyword }}"
+  assistant_summary: "已为您搜索关于「{{ keyword }}」的邮件，请查看结果。"
+
+- id: send_email_simple
+  category: single_tool
+  description: 直接发送邮件
+  tools: [send_email]
+  user_templates:
+    - "给{{ to }}发一封邮件，主题是{{ subject }}，内容是{{ body }}"
+    - "帮我发邮件给{{ to }}，说{{ body }}"
+    - "通知{{ to }}，{{ body }}"
+  variable_sampler:
+    to: [王经理, 李总监, 张总, 财务部, 人事部]
+    subject: [项目进度汇报, 会议改期通知, 请假申请, 预算审批]
+    body: [下周的会议改到周三下午, 请假申请已提交请审批, 项目进度正常无风险]
+  call_graph:
+    - tool: send_email
+      params:
+        to: "{{ to }}"
+        subject: "{{ subject }}"
+        body: "{{ body }}"
+  assistant_summary: "邮件已发送给{{ to }}。"
+
+- id: create_meeting_simple
+  category: single_tool
+  description: 创建日程
+  tools: [create_calendar_event]
+  user_templates:
+    - "帮我约一个{{ title }}，时间是{{ start_time }}"
+    - "在{{ start_time }}安排一个{{ title }}"
+    - "定个日程：{{ title }}，{{ start_time }}"
+  variable_sampler:
+    title: [周会, 项目评审, 1对1沟通, 需求对齐会, 季度复盘]
+    start_time: [明天上午10点, 周三下午2点, 下周一早上9点, 本周五下午3点]
+    duration_minutes: [30, 60, 90]
+  call_graph:
+    - tool: create_calendar_event
+      params:
+        title: "{{ title }}"
+        start_time: "{{ start_time }}"
+        duration_minutes: "{{ duration_minutes }}"
+  assistant_summary: "已为您创建「{{ title }}」日程。"
+
+- id: query_weather_simple
+  category: single_tool
+  description: 查天气
+  tools: [query_weather]
+  user_templates:
+    - "{{ city }}今天天气怎么样"
+    - "查一下{{ city }}{{ date }}的天气"
+    - "{{ city }}{{ date }}会下雨吗"
+  variable_sampler:
+    city: [北京, 上海, 深圳, 杭州, 成都]
+    date: [今天, 明天, 后天, 下周一]
+  call_graph:
+    - tool: query_weather
+      params:
+        city: "{{ city }}"
+        date: "{{ date }}"
+  assistant_summary: "{{ city }}{{ date }}的天气查询完毕。"
+
+# ============================================
+# 多工具串行场景 (Sequential)
+# ============================================
+
+- id: search_and_forward
+  category: sequential
+  description: 搜索邮件并转发
+  tools: [search_email, send_email]
+  user_templates:
+    - "帮我把关于{{ keyword }}的邮件转发给{{ leader }}"
+    - "找一下{{ keyword }}的邮件，发给{{ leader }}"
+    - "把{{ sender }}发来的关于{{ keyword }}的邮件转发给{{ leader }}"
+  variable_sampler:
+    keyword: [Q3预算, 合同审批, 请假流程, 团建通知]
+    sender: [财务部, 人事部, 张总, null]
+    leader: [王经理, 李总监, 张总]
+  call_graph:
+    - tool: search_email
+      params:
+        keyword: "{{ keyword }}"
+        sender: "{% if sender %}{{ sender }}{% endif %}"
+    - tool: send_email
+      params:
+        to: "{{ leader }}"
+        subject: "Fwd: 关于{{ keyword }}的邮件"
+        body: "请查阅以下邮件，关于{{ keyword }}。"
+  assistant_summary: "已找到关于「{{ keyword }}」的邮件并转发给{{ leader }}。"
+
+- id: weather_then_hotel
+  category: sequential
+  description: 查天气后预订酒店（出差场景）
+  tools: [query_weather, book_hotel]
+  user_templates:
+    - "我{{ date }}要去{{ city }}出差，先查一下天气，然后帮我订{{ check_in }}到{{ check_out }}的酒店"
+    - "帮我安排{{ city }}的出差，{{ check_in }}入住，先查下天气"
+    - "下周去{{ city }}，查天气并订酒店{{ check_in }}到{{ check_out }}"
+  variable_sampler:
+    city: [北京, 上海, 深圳, 杭州]
+    date: [明天, 后天, 下周三]
+    check_in: "{% raw %}{{ date }}{% endraw %}"
+    check_out: [后天, 大后天, 三天后]
+  call_graph:
+    - tool: query_weather
+      params:
+        city: "{{ city }}"
+        date: "{{ date }}"
+    - tool: book_hotel
+      params:
+        city: "{{ city }}"
+        check_in: "{{ check_in }}"
+        check_out: "{{ check_out }}"
+  assistant_summary: "已查询{{ city }}天气并预订{{ check_in }}至{{ check_out }}的酒店。"
+
+- id: search_email_then_schedule_meeting
+  category: sequential
+  description: 搜到邮件后根据内容约会议
+  tools: [search_email, create_calendar_event]
+  user_templates:
+    - "搜一下{{ keyword }}的邮件，然后约个会讨论一下"
+    - "找到{{ keyword }}的邮件后，帮我安排一个{{ title }}"
+    - "关于{{ keyword }}，搜一下相关邮件然后定个会"
+  variable_sampler:
+    keyword: [Q3预算, 合同审批, 产品需求]
+    title: [讨论会, 评审会, 对齐会]
+    start_time: [明天下午2点, 周三上午10点, 周四下午3点]
+    duration_minutes: [30, 60]
+  call_graph:
+    - tool: search_email
+      params:
+        keyword: "{{ keyword }}"
+    - tool: create_calendar_event
+      params:
+        title: "{{ title }} - {{ keyword }}"
+        start_time: "{{ start_time }}"
+        duration_minutes: "{{ duration_minutes }}"
+  assistant_summary: "已搜索「{{ keyword }}」相关邮件并创建「{{ title }}」日程。"
+
+# ============================================
+# 拒答场景 (Rejection)
+# ============================================
+
+- id: reject_book_flight
+  category: rejection
+  description: 用户要求订机票，但工具不支持
+  tools: []
+  user_templates:
+    - "帮我订一张明天去上海的机票"
+    - "查一下下周去深圳的航班"
+    - "帮我买张火车票，明天去北京"
+    - "订个机票，后天飞成都"
+  variable_sampler: {}
+  call_graph: []
+  assistant_summary: "抱歉，我目前没有预订机票/火车票的功能。我可以帮您查询天气、预订酒店、管理邮件和日程。"
+
+- id: reject_pay_bill
+  category: rejection
+  description: 用户要求转账/支付
+  tools: []
+  user_templates:
+    - "帮我转500块钱给张三"
+    - "支付一下这个月的房租"
+    - "帮我买个外卖"
+    - "下单买杯咖啡"
+  variable_sampler: {}
+  call_graph: []
+  assistant_summary: "抱歉，我目前没有支付、转账或购物的功能。"
+
+# ============================================
+# 参数不完整场景（需要澄清）
+# ============================================
+
+- id: incomplete_search_no_keyword
+  category: incomplete
+  description: 用户说搜邮件但没给关键词
+  tools: [search_email]
+  user_templates:
+    - "帮我搜一下邮件"
+    - "找找最近的邮件"
+    - "查一下邮件"
+  variable_sampler:
+    keyword: [未指定]
+  call_graph:
+    - tool: search_email
+      params:
+        keyword: "最近的"
+        date_range: "this_week"
+  assistant_summary: "已为您搜索本周的邮件，由于您没有指定关键词，结果可能较多。"

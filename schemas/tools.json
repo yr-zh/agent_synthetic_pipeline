@@ -1,0 +1,118 @@
+[
+  {
+    "name": "search_email",
+    "description": "根据关键词、发件人等条件搜索邮件",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "description": "搜索关键词"
+        },
+        "sender": {
+          "type": "string",
+          "description": "发件人姓名或部门"
+        },
+        "date_range": {
+          "type": "string",
+          "enum": ["today", "this_week", "this_month"],
+          "description": "时间范围"
+        }
+      },
+      "required": ["keyword"]
+    }
+  },
+  {
+    "name": "send_email",
+    "description": "发送邮件给指定收件人",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "type": "string",
+          "description": "收件人姓名"
+        },
+        "subject": {
+          "type": "string",
+          "description": "邮件主题"
+        },
+        "body": {
+          "type": "string",
+          "description": "邮件正文"
+        }
+      },
+      "required": ["to", "subject", "body"]
+    }
+  },
+  {
+    "name": "create_calendar_event",
+    "description": "创建日程/会议",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "日程标题"
+        },
+        "start_time": {
+          "type": "string",
+          "description": "开始时间，格式如 2024-01-15 14:00"
+        },
+        "duration_minutes": {
+          "type": "integer",
+          "description": "持续时间（分钟）"
+        },
+        "attendees": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "参会人列表"
+        }
+      },
+      "required": ["title", "start_time"]
+    }
+  },
+  {
+    "name": "query_weather",
+    "description": "查询指定城市的天气",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": "string",
+          "description": "城市名"
+        },
+        "date": {
+          "type": "string",
+          "description": "日期，如今天、明天、2024-01-15"
+        }
+      },
+      "required": ["city"]
+    }
+  },
+  {
+    "name": "book_hotel",
+    "description": "预订酒店",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": "string",
+          "description": "城市名"
+        },
+        "check_in": {
+          "type": "string",
+          "description": "入住日期"
+        },
+        "check_out": {
+          "type": "string",
+          "description": "退房日期"
+        },
+        "price_max": {
+          "type": "integer",
+          "description": "最高预算（元/晚）"
+        }
+      },
+      "required": ["city", "check_in", "check_out"]
+    }
+  }
+]
